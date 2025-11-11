@@ -1,0 +1,88 @@
+python.exe -m pip install --upgrade pip
+pip install ultralytics opencv-python gradio reportlab
+
+ import gradio as gr
+import cv2
+import os
+import tempfile
+from ultralytics import YOLO
+from datetime import timedelta
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from collections import defaultdict
+
+# Load YOLOv8 model
+model = YOLO("yolov8n.pt")
+
+# Labels to track
+TARGET_CLASSES = {
+    "car", "motorcycle", "truck"
+}
+EXCLUDED_CLASS = "train"
+
+def analyze_surveillance(video_file):
+    cap = cv2.VideoCapture(video_file.name)
+    fps = int(cap.get(cv2.CAP_PROP_FPS))
+    frame_interval = fps * 2
+
+    detections = []
+    total_counts = defaultdict(int)
+    frame_count = 0
+
+    while cap.isOpened():
+        ret, frame = cap.read()
+        if not ret:
+            break
+
+        if frame_count % frame_interval == 0:
+            results = model(frame)[0]
+            if len(results.boxes) > 0:
+                timestamp = str(timedelta(seconds=int(frame_count / fps)))
+                labels = [model.names[int(cls)] for cls in results.boxes.cls]
+                filtered_labels = [label for label in labels if label in TARGET_CLASSES]
+
+                # Count objects
+                for obj in filtered_labels:
+                    total_counts[obj] += 1
+
+                if filtered_labels:
+                    detections.append((timestamp, filtered_labels))
+
+        frame_count += 1
+
+    cap.release()
+
+    # Generate PDF
+    pdf_path = os.path.join(tempfile.gettempdir(), "surveillance_report.pdf")
+    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+    styles = getSampleStyleSheet()
+    story = [Paragraph("📹 Surveillance Summary Report", styles["Title"]), Spacer(1, 12)]
+
+    if not detections:
+        story.append(Paragraph("No significant car, bike, or truck activity detected.", styles["Normal"]))
+    else:
+        for timestamp, objects in detections:
+            story.append(Paragraph(f"<b>{timestamp}</b> — {', '.join(objects)}", styles["Normal"]))
+            story.append(Spacer(1, 6))
+
+
+    story.append(Spacer(1, 12))
+    story.append(Paragraph("🔢 Summary of Detected Objects:", styles["Heading2"]))
+    for obj in sorted(TARGET_CLASSES):
+        story.append(Paragraph(f"{obj.capitalize()}s: {total_counts[obj]}", styles["Normal"]))
+
+    doc.build(story)
+
+    return pdf_path
+
+# Gradio UI
+interface = gr.Interface(
+    fn=analyze_surveillance,
+    inputs=gr.File(label="📂 Upload Surveillance Video", file_types=[".mp4"]),
+    outputs=gr.File(label="📄 Download PDF Report"),
+    title="🎥 Vehicle Detection Summary (Car, Bike, Truck)",
+    description="Upload surveillance footage to detect and count cars, motorcycles, and trucks. Trains are excluded from the report."
+)
+
+interface.launch(debug=True)
